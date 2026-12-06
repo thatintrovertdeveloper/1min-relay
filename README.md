@@ -8,7 +8,7 @@
 - Discord for support and updates: https://discord.gg/GQd3DrxXyj
 - Donation: https://donate.stripe.com/00w4gB1NbdI60afcKPgMw00
 - Paid hosted version and perks: https://shop.kokodev.cc/products
-- GitHub repository: https://github.com/kokofixcomputers/1min-relay
+- GitHub repository: https://github.com/thatintrovertdeveloper/1min-relay
 
 ## Features
 - bolt.diy compatibility: Seamless integration with bolt.diy
@@ -22,7 +22,7 @@
 - Docker support: Simple deployment with Docker
 - Multi-document support: Upload and process documents (e.g., .docx, .pdf, .txt, .yaml, etc.)
 - Image support: Upload and process images
-- Architecture compatibility: ARM64 and AMD64 support
+- Architecture compatibility: AMD64 Docker images are published; build from source for other architectures
 - Concurrent requests: Handles multiple requests simultaneously
 
 ## Paid perks (optional)
@@ -36,7 +36,7 @@
 ### Bare-metal (local machine)
 - Prerequisites: Python 3.x, pip, Git
 - Clone the repository:
-  - git clone https://github.com/kokofixcomputers/1min-relay.git
+  - git clone https://github.com/thatintrovertdeveloper/1min-relay.git
 - Install dependencies:
   - pip install -r requirements.txt
 - Run:
@@ -46,23 +46,36 @@
 ### Docker (recommended for ease of deployment)
 
 Pre-built images
-- Pull the image:
-  - docker pull kokofixcomputers/1min-relay:latest
+The publish workflow (`.github/workflows/docker-publish.yml`) pushes to two registries:
+- Docker Hub (primary): `kokofixcomputers/1min-relay`
+- GitHub Container Registry: `ghcr.io/thatintrovertdeveloper/1min-relay` (matches the GitHub repository)
+
+Pull the image:
+- docker pull kokofixcomputers/1min-relay:latest
+- docker pull ghcr.io/thatintrovertdeveloper/1min-relay:latest
+
+Pushes to `main` and `v*.*.*` tags publish `latest` plus branch/tag/commit-SHA tags; pull requests only build. Published images are signed with cosign.
+
 - Create a dedicated network (recommended for memcached communication):
   - docker network create 1min-relay-network
 - Start Memcached:
   - docker run -d --name memcached --network 1min-relay-network memcached
 - Run the 1min-relay container:
   - docker run -d --name 1min-relay-container --network 1min-relay-network -p 5001:5001 \
-    -e SUBSET_OF_ONE_MIN_PERMITTED_MODELS="mistral-nemo,gpt-4o-mini,deepseek-chat" \
+    -e SUBSET_OF_ONE_MIN_PERMITTED_MODELS="gpt-4.1-mini,gpt-4o,deepseek-flash" \
     -e PERMIT_MODELS_FROM_SUBSET_ONLY=True \
     kokofixcomputers/1min-relay:latest
 
+To use the GHCR build instead, replace the image with `ghcr.io/thatintrovertdeveloper/1min-relay:latest`.
+
 Environment variables
-- SUBSET_OF_ONE_MIN_PERMITTED_MODELS: Subset of 1min.ai models to expose. Default: mistral-nemo,gpt-4o,deepseek-chat.
-- PERMIT_MODELS_FROM_SUBSET_ONLY: Restrict model usage to the specified subset. Set to True to enforce, False to allow all models supported by 1min.ai. Default: True.
+- SUBSET_OF_ONE_MIN_PERMITTED_MODELS: Subset of 1min.ai models to expose. Default: gpt-4.1-mini,gpt-4o,deepseek-flash.
+- PERMIT_MODELS_FROM_SUBSET_ONLY: Restrict model usage to the specified subset. Set to True to enforce, False to allow all models supported by 1min.ai. Default: False.
+- CORS_ALLOW_ORIGINS: Comma-separated list of browser origins allowed to call the API. Default: * (any origin; no credentials are used).
 - HOST: Host to expose HTTP server at. Default: '0.0.0.0'
 - PORT: Port to expose HTTP server at. Default: 5001
+- ONE_MIN_MODELS_API_URL: Upstream catalog endpoint used for dynamic model discovery. Default: derived from `ONE_MIN_API_BASE` (`https://api.1min.ai/openai/v1/models`). Send `Authorization: Bearer <1min.ai key>` to `/v1/models`; results are cached per key for `MODEL_CACHE_TTL` seconds and upstream failures fall back to the static snapshot. Without a key, the static snapshot is returned.
+- MODEL_CACHE_TTL: Seconds to cache live `/v1/models` results per API key. Default: 300.
 
 Self-build (Docker image from source)
 1) Build the Docker image:
@@ -73,7 +86,7 @@ Self-build (Docker image from source)
    - docker run -d --name memcached --network 1min-relay-network memcached
 4) Run the 1min-relay container:
    - docker run -d --name 1min-relay-container --network 1min-relay-network -p 5001:5001 \
-     -e SUBSET_OF_ONE_MIN_PERMITTED_MODELS="mistral-nemo,gpt-4o-mini,deepseek-chat" \
+     -e SUBSET_OF_ONE_MIN_PERMITTED_MODELS="gpt-4.1-mini,gpt-4o,deepseek-flash" \
      -e PERMIT_MODELS_FROM_SUBSET_ONLY=True \
      1min-relay:latest
 
@@ -86,5 +99,6 @@ Verification
   - docker logs -f 1min-relay-container
 - Test the API endpoint (example):
   - curl -X GET http://localhost:5001/v1/models
+  - Live discovery: curl -H "Authorization: Bearer $ONEMIN_API_KEY" http://localhost:5001/v1/models
 
 ### If you find this project useful, please consider starring the repository and supporting us through the provided donation or paid hosted options.
