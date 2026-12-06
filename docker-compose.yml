@@ -17,8 +17,8 @@ services:
     depends_on:
       - memcached
     environment:
-      # Use comma-separated string for ONE_MIN_AVAILABLE_MODELS Default: "mistral-nemo", "gpt-4o", "deepseek-chat"
-      - SUBSET_OF_ONE_MIN_PERMITTED_MODELS=mistral-nemo,gpt-4o-mini,deepseek-chat
+      # Use comma-separated string for SUBSET_OF_ONE_MIN_PERMITTED_MODELS Default: "gpt-4.1-mini", "gpt-4o", "deepseek-flash"
+      - SUBSET_OF_ONE_MIN_PERMITTED_MODELS=gpt-4.1-mini,gpt-4o,deepseek-flash
       # Set your boolean as "True" or "False" for PERMIT_MODELS_FROM_SUBSET_ONLY Default: False
       - PERMIT_MODELS_FROM_SUBSET_ONLY=False
     restart: unless-stopped

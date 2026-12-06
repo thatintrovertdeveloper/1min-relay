@@ -1,17 +1,21 @@
 import base64
+import hashlib
+import ipaddress
 import json
 import logging
 import os
 import socket
+import threading
 import time
 import uuid
 import warnings
 from io import BytesIO
+from urllib.parse import urlparse
 
 import coloredlogs
 import requests
 import tiktoken
-from flask import Flask, Response, jsonify, make_response, request
+from flask import Flask, Response, jsonify, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from pymemcache.client.base import Client
@@ -32,14 +36,21 @@ except Exception:
 
 warnings.filterwarnings("ignore", category=UserWarning, module="flask_limiter.extension")
 
-logger = logging.getLogger("relay")
+APP_NAME = os.getenv("APP_NAME", "relay")
+logger = logging.getLogger(APP_NAME)
 coloredlogs.install(level=os.getenv("LOG_LEVEL", "INFO"), logger=logger)
 
-APP_NAME = os.getenv("APP_NAME", "relay")
 PORT = int(os.getenv("PORT", os.getenv("APP_PORT", 5001)))
 HOST = os.getenv("HOST", os.getenv("APP_HOST", "0.0.0.0"))
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 API_BASE = os.getenv("ONE_MIN_API_BASE", "https://api.1min.ai/api")
+MODELS_URL = os.getenv(
+    "ONE_MIN_MODELS_API_URL",
+    f"{API_BASE.rstrip('/').removesuffix('/api')}/openai/v1/models",
+)
+MODEL_CACHE_TTL = int(os.getenv("MODEL_CACHE_TTL", "300"))
 CHAT_URL = os.getenv("ONE_MIN_CHAT_API_URL", f"{API_BASE}/chat-with-ai")
 FEATURES_URL = os.getenv("ONE_MIN_API_URL", f"{API_BASE}/features")
 CONV_URL = os.getenv("ONE_MIN_CONVERSATION_API_URL", f"{API_BASE}/conversations")
@@ -49,42 +60,79 @@ STREAM_URL = os.getenv(
 )
 ASSET_URL = os.getenv("ONE_MIN_ASSET_URL", f"{API_BASE}/assets")
 
-OLD_MODEL_LIST = [
-    "gpt-5-nano",
+CHAT_MODELS = [
+    "gpt-3.5-turbo",
+    "gpt-4-turbo",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "gpt-4o",
+    "gpt-4o-mini",
     "gpt-5",
     "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-5.1",
+    "gpt-5.2",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.5",
+    "gpt-5.6-luna",
+    "gpt-5.6-terra",
+    "gpt-5.6-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "o3",
     "o3-mini",
-    "deepseek-chat",
-    "deepseek-reasoner",
-    "o1-preview",
-    "o1-mini",
-    "gpt-4o-mini",
-    "gpt-4o",
-    "gpt-4-turbo",
-    "gpt-4",
-    "gpt-3.5-turbo",
-    "claude-instant-1.2",
-    "claude-2.1",
-    "claude-3-7-sonnet-20250219",
-    "claude-3-5-sonnet-20240620",
-    "claude-3-opus-20240229",
-    "claude-3-sonnet-20240229",
-    "claude-3-haiku-20240307",
-    "gemini-1.0-pro",
-    "gemini-1.5-pro",
-    "gemini-1.5-flash",
+    "deepseek-flash",
+    "deepseek-v4-pro",
+    "qwen-flash",
+    "qwen-plus",
+    "qwen-max",
+    "qwen-vl-plus",
+    "qwen-vl-max",
+    "qwen3-max",
+    "qwen3-8b",
+    "qwen3-vl-flash",
+    "qwen3-vl-plus",
+    "qwen3.6-flash",
+    "qwen3.6-max-preview",
+    "qwen3.6-plus",
+    "qwen3.7-flash",
+    "qwen3.7-max",
+    "qwen3.7-plus",
+    "qwen3.8-flash",
+    "qwen3.8-max",
+    "qwen4-max",
+    "glm-5",
+    "glm-5.1",
+    "glm-5.2",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "magistral-medium-latest",
+    "magistral-small-latest",
+    "ministral-14b-latest",
+    "mistral-large-2512",
+    "mistral-large-4",
     "mistral-large-latest",
+    "mistral-medium-3-5",
+    "mistral-medium-latest",
+    "mistral-small-2603",
     "mistral-small-latest",
-    "mistral-nemo",
-    "open-mistral-7b",
-    "gpt-o1-pro",
-    "gpt-o4-mini",
-    "gpt-4.1-nano",
-    "gpt-4.1-mini",
-    "meta/llama-2-70b-chat",
-    "meta/meta-llama-3-70b-instruct",
-    "meta/meta-llama-3.1-405b-instruct",
-    "command",
+    "open-mistral-nemo",
+    "moonshotai/kimi-k2.6",
+    "moonshotai/kimi-k2.7-code",
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-1.1",
+    "meta/muse-spark-1.2",
+    "meta/muse-spark-1.3",
+    "meta/muse-wonder",
+    "meta/muse-ember",
 ]
 
 VISION_MODELS = {"gpt-4o", "gpt-4o-mini", "gpt-4-turbo"}
@@ -108,16 +156,29 @@ IMAGE_MODELS = {
 
 MODEL_SUBSET = [
     m.strip()
-    for m in os.getenv("SUBSET_OF_ONE_MIN_PERMITTED_MODELS", "mistral-nemo,gpt-4o,deepseek-chat").split(",")
+    for m in os.getenv("SUBSET_OF_ONE_MIN_PERMITTED_MODELS", "gpt-4.1-mini,gpt-4o,deepseek-flash").split(",")
     if m.strip()
 ]
 STRICT_MODELS = os.getenv("PERMIT_MODELS_FROM_SUBSET_ONLY", "false").lower() == "true"
-MODELS = MODEL_SUBSET if STRICT_MODELS else OLD_MODEL_LIST
+MODELS = MODEL_SUBSET if STRICT_MODELS else CHAT_MODELS
+DEFAULT_CHAT_MODEL = "gpt-4.1-mini"
 
 MEM_HOST = os.getenv("MEMCACHED_HOST", os.getenv("MEM_HOST", "memcached"))
 MEM_PORT = int(os.getenv("MEMCACHED_PORT", os.getenv("MEM_PORT", 11211)))
 
 app = Flask(__name__)
+
+
+@app.after_request
+def add_common_headers(resp):
+    origin = request.headers.get("Origin", "")
+    if not CORS_ORIGINS or origin in CORS_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = origin if CORS_ORIGINS else "*"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Vary"] = "Origin"
+    resp.headers["X-Request-ID"] = str(uuid.uuid4())
+    return resp
 
 
 def memcached_ok(host: str = MEM_HOST, port: int = MEM_PORT) -> bool:
@@ -153,7 +214,7 @@ def token_count(text: str, model: str = "gpt-4") -> int:
 def error(code: int, model: str | None = None, key: str | None = None):
     mapping = {
         1002: ("The model does not exist.", "invalid_request_error", "model_not_found", 400),
-        1020: (f"Incorrect API key provided: {key}.", "authentication_error", "invalid_api_key", 401),
+        1020: (f"Incorrect API key provided{': ' + key if key else ''}.", "authentication_error", "invalid_api_key", 401),
         1021: ("Invalid Authentication", "invalid_request_error", None, 401),
         1212: ("Incorrect Endpoint. Please use the /v1/chat/completions endpoint.", "invalid_request_error", "model_not_supported", 400),
         1044: ("This model does not support image inputs.", "invalid_request_error", "model_not_supported", 400),
@@ -169,11 +230,7 @@ def error(code: int, model: str | None = None, key: str | None = None):
 
 
 def cors():
-    resp = make_response()
-    resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
-    resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
-    return resp, 204
+    return "", 204
 
 
 def get_api_key():
@@ -181,6 +238,77 @@ def get_api_key():
     if not h.startswith("Bearer "):
         return None
     return h.split(" ", 1)[1].strip() or None
+
+
+_model_cache: dict[str, tuple[float, list[dict]]] = {}
+_model_lock = threading.Lock()
+
+
+def static_models() -> list[dict]:
+    return [
+        {"id": m, "object": "model", "owned_by": "1minai", "created": 1727389042}
+        for m in MODELS
+    ]
+
+
+def fetch_remote_models(api_key: str) -> list[dict]:
+    r = requests.get(
+        MODELS_URL,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=10,
+    )
+    r.raise_for_status()
+    payload = r.json()
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise ValueError("invalid models response")
+    models = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        models.append(
+            {
+                "id": model_id,
+                "object": "model",
+                "created": item.get("created", 1727389042),
+                "owned_by": item.get("owned_by", "1minai"),
+            }
+        )
+    if not models:
+        raise ValueError("empty models response")
+    return models
+
+
+def discover_models(api_key: str | None = None) -> list[dict]:
+    """Return live model objects when a caller key is available.
+
+    The upstream catalog is cached per key for MODEL_CACHE_TTL seconds.
+    Failures fall back to cached data, then the static docs snapshot.
+    """
+    if STRICT_MODELS or not api_key:
+        return static_models()
+
+    key_hash = hashlib.sha256(api_key.encode()).hexdigest()
+    now = time.monotonic()
+    with _model_lock:
+        cached = _model_cache.get(key_hash)
+    if cached and now - cached[0] < MODEL_CACHE_TTL:
+        return cached[1]
+
+    try:
+        models = fetch_remote_models(api_key)
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        logger.warning("Model discovery failed (%s); using fallback list.", exc)
+        return cached[1] if cached else static_models()
+
+    with _model_lock:
+        if len(_model_cache) >= 256:
+            _model_cache.clear()
+        _model_cache[key_hash] = (now, models)
+    return models
 
 
 def normalize_text(content):
@@ -227,20 +355,58 @@ def upstream_error(resp):
     return jsonify(payload), resp.status_code
 
 
-def set_headers(resp):
-    resp.headers["Content-Type"] = "application/json"
-    resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["X-Request-ID"] = str(uuid.uuid4())
+def relay_error(message: str, code: str, status: int = 502):
+    return jsonify({"error": {"message": message, "type": "upstream_error", "param": None, "code": code}}), status
+
+
+def upstream_unavailable():
+    logger.exception("1min.ai request failed")
+    return relay_error("Unable to reach the 1min.ai API.", "upstream_unavailable")
+
+
+def upstream_invalid_response():
+    return relay_error("Invalid response from the 1min.ai API.", "upstream_invalid_response")
+
+
+def public_image_url(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        return False
+    for info in infos:
+        addr = ipaddress.ip_address(info[4][0])
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        if not addr.is_global:
+            return False
+    return bool(infos)
 
 
 def upload_image(url: str, headers: dict) -> str:
     if url.startswith("data:image/png;base64,"):
-        data = base64.b64decode(url.split(",", 1)[1])
+        data = base64.b64decode(url.split(",", 1)[1], validate=True)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError("image too large")
         fileobj = BytesIO(data)
     else:
-        r = requests.get(url, timeout=60)
-        r.raise_for_status()
-        fileobj = BytesIO(r.content)
+        if not public_image_url(url):
+            raise ValueError("image URL is not a public http(s) URL")
+        with requests.get(url, timeout=60, stream=True, allow_redirects=False) as r:
+            if 300 <= r.status_code < 400:
+                raise ValueError("image URL redirects are not allowed")
+            r.raise_for_status()
+            chunks = []
+            size = 0
+            for chunk in r.iter_content(64 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise ValueError("image too large")
+                chunks.append(chunk)
+        fileobj = BytesIO(b"".join(chunks))
     files = {"asset": (f"relay-{uuid.uuid4()}", fileobj, "image/png")}
     r = requests.post(ASSET_URL, files=files, headers=headers, timeout=60)
     r.raise_for_status()
@@ -274,41 +440,42 @@ def stream_chat(resp, model: str, prompt_tokens: int):
     stream_id = f"chatcmpl-{uuid.uuid4()}"
     chunks = []
 
-    for raw in resp.iter_lines(decode_unicode=False):
-        if raw == b"":
-            continue
-        try:
-            line = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            line = raw.decode("utf-8", errors="replace")
+    with resp:
+        for raw in resp.iter_lines(decode_unicode=False):
+            if raw == b"":
+                continue
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                line = raw.decode("utf-8", errors="replace")
 
-        if not line.startswith("data:"):
-            continue
+            if not line.startswith("data:"):
+                continue
 
-        data = line.split(":", 1)[1].strip()
-        if data == "[DONE]":
-            break
+            data = line.split(":", 1)[1].strip()
+            if data == "[DONE]":
+                break
 
-        try:
-            parsed = json.loads(data)
-            content = parsed.get("content") or parsed.get("delta", {}).get("content") or ""
-        except Exception:
-            content = data
+            try:
+                parsed = json.loads(data)
+                content = parsed.get("content") or (parsed.get("delta") or {}).get("content") or ""
+            except Exception:
+                content = data
 
-        if not content:
-            continue
+            if not content:
+                continue
 
-        chunks.append(content)
-        yield "data: " + json.dumps(
-            {
-                "id": stream_id,
-                "object": "chat.completion.chunk",
-                "created": int(time.time()),
-                "model": model,
-                "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
-            },
-            ensure_ascii=False,
-        ) + "\n\n"
+            chunks.append(content)
+            yield "data: " + json.dumps(
+                {
+                    "id": stream_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+                },
+                ensure_ascii=False,
+            ) + "\n\n"
 
     full_text = "".join(chunks)
     comp_tokens = token_count(full_text, model)
@@ -341,7 +508,7 @@ def index():
 @app.route("/v1/models", methods=["GET"])
 @limiter.limit("500 per minute")
 def models():
-    data = [{"id": m, "object": "model", "owned_by": "1minai", "created": 1727389042} for m in MODELS]
+    data = discover_models(get_api_key())
     return jsonify({"data": data, "object": "list"})
 
 
@@ -356,15 +523,17 @@ def chat():
         return error(1021)
 
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        data = {}
     messages = data.get("messages") or []
-    if not messages:
+    if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
         return error(1412)
 
     last = messages[-1].get("content")
     if not last:
         return error(1423)
 
-    model = data.get("model", "mistral-nemo")
+    model = data.get("model", DEFAULT_CHAT_MODEL)
     if STRICT_MODELS and model not in MODELS:
         return error(1002, model)
 
@@ -404,16 +573,24 @@ def chat():
         payload["promptObject"]["attachments"] = attachments
 
     if not data.get("stream", False):
-        r = requests.post(CHAT_URL, json=payload, headers=headers, timeout=120)
+        try:
+            r = requests.post(CHAT_URL, json=payload, headers=headers, timeout=120)
+        except requests.RequestException:
+            return upstream_unavailable()
         if r.status_code != 200:
             return upstream_error(r)
-        out = transform_chat(r.json(), model, prompt_tokens)
-        resp = make_response(jsonify(out), 200)
-        set_headers(resp)
-        return resp
+        try:
+            out = transform_chat(r.json(), model, prompt_tokens)
+        except (ValueError, KeyError, TypeError, IndexError):
+            return upstream_invalid_response()
+        return jsonify(out)
 
-    r = requests.post(STREAM_URL, data=json.dumps(payload), headers=headers, stream=True, timeout=120)
+    try:
+        r = requests.post(STREAM_URL, data=json.dumps(payload), headers=headers, stream=True, timeout=120)
+    except requests.RequestException:
+        return upstream_unavailable()
     if r.status_code != 200:
+        r.close()
         return upstream_error(r)
     return Response(stream_chat(r, model, prompt_tokens), content_type="text/event-stream")
 
@@ -429,13 +606,15 @@ def images():
         return error(1021)
 
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        data = {}
     prompt = data.get("prompt")
     if not prompt:
         return error(1412)
 
     model = data.get("model", "black-forest-labs/flux-schnell")
     if model not in IMAGE_MODELS:
-        return error(1044, model)
+        return error(1002, model)
 
     payload = {
         "type": "IMAGE_GENERATOR",
@@ -450,17 +629,24 @@ def images():
 
     try:
         r = requests.post(f"{FEATURES_URL}?isStreaming=false", json=payload, headers=headers, timeout=120)
-        r.raise_for_status()
+    except requests.RequestException:
+        return upstream_unavailable()
+    if r.status_code != 200:
+        return upstream_error(r)
+    try:
         urls = r.json()["aiRecord"]["aiRecordDetail"]["resultObject"]
-        return jsonify({"created": int(time.time()), "data": [{"url": u} for u in urls]})
-    except Exception as e:
-        logger.exception("image generation failed: %s", e)
-        return error(1044, model)
+    except (ValueError, KeyError, TypeError):
+        return upstream_invalid_response()
+    return jsonify({"created": int(time.time()), "data": [{"url": u} for u in urls]})
 
 
 if __name__ == "__main__":
     ip = socket.gethostbyname(socket.gethostname())
-    pub = requests.get("https://api.ipify.org", timeout=10).text
+    try:
+        pub = requests.get("https://api.ipify.org", timeout=10).text.strip()
+    except requests.RequestException:
+        pub = "unavailable"
+        logger.warning("Could not determine public IP; continuing without it.")
 
     # Startup banner (simple “ad”)
     logger.info(
