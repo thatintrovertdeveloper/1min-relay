@@ -52,7 +52,7 @@ The publish workflow (`.github/workflows/docker-publish.yml`) publishes only to 
 Pull the image:
 - docker pull ghcr.io/thatintrovertdeveloper/1min-relay:latest
 
-Pushes to `main` and `v*.*.*` tags publish `latest` plus branch/tag/commit-SHA tags; pull requests only build. Published images are signed with cosign.
+Pushes to `main` publish `latest` plus branch/commit-SHA tags; pull requests only build. Published images are signed with cosign.
 
 - Create a dedicated network (recommended for memcached communication):
   - docker network create 1min-relay-network
