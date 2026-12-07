@@ -62,8 +62,8 @@ curl -H "Authorization: Bearer $ONEMIN_API_KEY" http://localhost:5001/v1/models
 - `main.py` — entry point and entire service: config globals, `memcached_ok()`, `token_count()`, `error()`, `get_api_key()`, `static_models()`, `fetch_remote_models()`, `discover_models()`, `build_prompt()`, `upload_image()`, `transform_chat()`, `stream_chat()`, routes, Waitress startup. Start here for behavior changes.
 - `requirements.txt` — ten exact-pinned runtime deps, including direct import `tiktoken==0.14.0`. No dev/test requirements file.
 - `Dockerfile` — `python:3.10-slim`, `pip install --no-cache-dir -r requirements.txt`, `COPY . .`, `EXPOSE 5001`, `CMD ["python", "main.py"]`. No `.dockerignore`.
-- `docker-compose.yml` — `memcached` + `1min-relay` on `1min-relay-network`; relay image hardcoded to `kokofixcomputers/1min-relay:latest`; sets subset env and `PERMIT_MODELS_FROM_SUBSET_ONLY=False`.
-- `.github/workflows/docker-publish.yml` — schedule `27 8 * * *`, push `main`/`v*.*.*`, PR `main`; matrix publishes Docker Hub `kokofixcomputers/1min-relay` and GHCR `${{ github.repository }}`; `latest=false` plus explicit `:latest`, scoped GHA cache, cosign signing; PRs build only. Login secrets: `DOCKER_USERNAME`/`DOCKER_PASSWORD` and `GITHUB_TOKEN`.
+- `docker-compose.yml` — `memcached` + `1min-relay` on `1min-relay-network`; relay image hardcoded to `ghcr.io/thatintrovertdeveloper/1min-relay:latest`; sets subset env and `PERMIT_MODELS_FROM_SUBSET_ONLY=False`.
+- `.github/workflows/docker-publish.yml` — schedule `27 8 * * *`, push `main`/`v*.*.*`, PR `main`; publishes only to GHCR `${{ github.repository }}`; `latest=false` plus explicit `:latest`, GHA cache scoped to `ghcr.io`, cosign signing; PRs build only. Login uses `GITHUB_TOKEN`; no Docker Hub secrets.
 - `.github/dependabot.yml` — weekly pip updates at `/`.
 - `README.md` — user-facing install/run/verification guide and env docs; `LICENSE` — MIT; `.gitignore` — `.DS_Store`, `.omp/`.
 

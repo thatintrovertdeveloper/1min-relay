@@ -46,12 +46,10 @@
 ### Docker (recommended for ease of deployment)
 
 Pre-built images
-The publish workflow (`.github/workflows/docker-publish.yml`) pushes to two registries:
-- Docker Hub (primary): `kokofixcomputers/1min-relay`
+The publish workflow (`.github/workflows/docker-publish.yml`) publishes only to GitHub Container Registry (GHCR):
 - GitHub Container Registry: `ghcr.io/thatintrovertdeveloper/1min-relay` (matches the GitHub repository)
 
 Pull the image:
-- docker pull kokofixcomputers/1min-relay:latest
 - docker pull ghcr.io/thatintrovertdeveloper/1min-relay:latest
 
 Pushes to `main` and `v*.*.*` tags publish `latest` plus branch/tag/commit-SHA tags; pull requests only build. Published images are signed with cosign.
@@ -64,9 +62,7 @@ Pushes to `main` and `v*.*.*` tags publish `latest` plus branch/tag/commit-SHA t
   - docker run -d --name 1min-relay-container --network 1min-relay-network -p 5001:5001 \
     -e SUBSET_OF_ONE_MIN_PERMITTED_MODELS="gpt-4.1-mini,gpt-4o,deepseek-flash" \
     -e PERMIT_MODELS_FROM_SUBSET_ONLY=True \
-    kokofixcomputers/1min-relay:latest
-
-To use the GHCR build instead, replace the image with `ghcr.io/thatintrovertdeveloper/1min-relay:latest`.
+    ghcr.io/thatintrovertdeveloper/1min-relay:latest
 
 Environment variables
 - SUBSET_OF_ONE_MIN_PERMITTED_MODELS: Subset of 1min.ai models to expose. Default: gpt-4.1-mini,gpt-4o,deepseek-flash.
